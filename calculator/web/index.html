@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calculator</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px system-ui, sans-serif; background: #12151b; color: #e8ebf0; height: 100vh; display: flex; flex-wrap: wrap; }
+  section { flex: 1 1 380px; display: flex; flex-direction: column; padding: 14px; min-height: 0; height: 100vh; }
+  #history { flex: 1; overflow-y: auto; }
+  .entry { border-bottom: 1px solid #2a303b; padding: 10px 0; font-family: ui-monospace, monospace; }
+  .in { color: #8b95a7; cursor: pointer; }
+  .out { font-size: 20px; text-align: right; overflow-wrap: anywhere; }
+  .error { color: #ff7b72; }
+  details { color: #a9b4c6; font-size: 13px; }
+  input { width: 100%; padding: 12px; font: 17px ui-monospace, monospace; background: #1c212b; color: inherit; border: 1px solid #353d4b; border-radius: 8px; }
+  .keys { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-top: 8px; }
+  button { padding: 9px 0; background: #252b37; color: inherit; border: 0; border-radius: 7px; cursor: pointer; }
+  button:hover { background: #323a4a; }
+  canvas { flex: 1; width: 100%; min-height: 0; background: #0c0e12; border-radius: 8px; margin-top: 8px; cursor: grab; touch-action: none; }
+  #grapherror { min-height: 1.4em; }
+</style>
+</head>
+<body>
+<section>
+  <div id="history">
+    <p>Try: <code>d(x^2 sin(x))</code>, <code>integral(x cos(x))</code>, <code>solve(x^2 = 9)</code>, <code>limit(sin(x)/x, x, 0)</code>, <code>a := 5</code></p>
+  </div>
+  <input id="entry" placeholder="Type math, press Enter" autofocus autocomplete="off" spellcheck="false">
+  <div class="keys" id="keys"></div>
+</section>
+<section>
+  <input id="graph" value="x^2 - 2" aria-label="Function of x to graph" spellcheck="false">
+  <div id="grapherror" class="error"></div>
+  <canvas id="canvas"></canvas>
+</section>
+<script>
+const $ = id => document.getElementById(id);
+const post = (path, body) => fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)}).then(r => r.json());
+
+function add(tag, cls, text, parent) {
+  const el = document.createElement(tag);
+  el.className = cls;
+  el.textContent = text;
+  parent.appendChild(el);
+  return el;
+}
+
+$("entry").addEventListener("keydown", async event => {
+  if (event.key !== "Enter" || !$("entry").value.trim()) return;
+  const input = $("entry").value;
+  $("entry").value = "";
+  const reply = await post("/evaluate", {input});
+  const box = add("div", "entry", "", $("history"));
+  add("div", "in", input, box).onclick = () => { $("entry").value = input; $("entry").focus(); };
+  if (reply.error) add("div", "error", reply.error, box);
+  else {
+    add("div", "out", reply.result, box);
+    if (reply.approx && reply.approx !== reply.result) add("div", "out in", "≈ " + reply.approx, box);
+    if (reply.steps.length) {
+      const details = add("details", "", "", box);
+      add("summary", "", "Show steps", details);
+      for (const step of reply.steps) add("div", "", step, details);
+    }
+  }
+  $("history").scrollTop = $("history").scrollHeight;
+});
+
+for (const key of ["d(", "integral(", "limit(", "solve(", "factor(", "expand(", "sin(", "cos(", "tan(", "ln(", "sqrt(", "pi", "^", "(", ")", ",", "=", ":="]) {
+  add("button", "", key, $("keys")).onclick = () => {
+    const el = $("entry");
+    el.setRangeText(key, el.selectionStart, el.selectionEnd, "end");
+    el.focus();
+  };
+}
+
+const canvas = $("canvas"), ctx = canvas.getContext("2d");
+let view = {x: 0, y: 0, span: 16}, points = [], shown = {low: -8, high: 8}, request = 0, timer;
+
+function draw() {
+  const ratio = devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+  canvas.width = w * ratio; canvas.height = h * ratio;
+  ctx.scale(ratio, ratio);
+  const scale = w / view.span;
+  const px = x => w / 2 + (x - view.x) * scale, py = y => h / 2 - (y - view.y) * scale;
+  const raw = view.span / 8, power = 10 ** Math.floor(Math.log10(raw));
+  const step = power * [1, 2, 5, 10].find(m => m * power >= raw);
+  const line = (x1, y1, x2, y2, color) => { ctx.strokeStyle = color; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); };
+  ctx.fillStyle = "#6d778a"; ctx.font = "11px system-ui";
+  for (let k = Math.ceil((view.x - view.span / 2) / step); k * step <= view.x + view.span / 2; k++) {
+    line(px(k * step), 0, px(k * step), h, k ? "#1d222c" : "#596275");
+    ctx.fillText(+(k * step).toPrecision(6), px(k * step) + 3, Math.min(h - 4, Math.max(12, py(0) + 12)));
+  }
+  const tall = h / scale / 2;
+  for (let k = Math.ceil((view.y - tall) / step); k * step <= view.y + tall; k++) {
+    line(0, py(k * step), w, py(k * step), k ? "#1d222c" : "#596275");
+    if (k) ctx.fillText(+(k * step).toPrecision(6), Math.min(w - 30, Math.max(4, px(0) + 4)), py(k * step) - 3);
+  }
+  ctx.strokeStyle = "#58a6ff"; ctx.lineWidth = 2; ctx.beginPath();
+  let pen = false, last = 0;
+  points.forEach((y, n) => {
+    if (y === null) { pen = false; return; }
+    const x = shown.low + (shown.high - shown.low) * n / (points.length - 1);
+    // Do not join the two sides of an asymptote such as 1/x.
+    if (pen && Math.abs(py(y) - last) > h) pen = false;
+    last = py(y);
+    pen ? ctx.lineTo(px(x), last) : ctx.moveTo(px(x), last);
+    pen = true;
+  });
+  ctx.stroke(); ctx.lineWidth = 1;
+}
+
+async function graph() {
+  const id = ++request, low = view.x - view.span / 2, high = view.x + view.span / 2;
+  const reply = await post("/graph", {input: $("graph").value, low, high});
+  if (id !== request) return;
+  $("grapherror").textContent = reply.error || "";
+  points = reply.points || []; shown = {low, high};
+  draw();
+}
+const later = () => { draw(); clearTimeout(timer); timer = setTimeout(graph, 80); };
+
+$("graph").addEventListener("input", later);
+canvas.addEventListener("wheel", e => { e.preventDefault(); view.span = Math.min(1e6, Math.max(1e-3, view.span * (e.deltaY > 0 ? 1.15 : 0.87))); later(); }, {passive: false});
+canvas.addEventListener("pointerdown", e => canvas.setPointerCapture(e.pointerId));
+canvas.addEventListener("pointermove", e => {
+  if (!canvas.hasPointerCapture(e.pointerId)) return;
+  const unit = view.span / canvas.clientWidth;
+  view.x -= e.movementX * unit; view.y += e.movementY * unit; later();
+});
+addEventListener("resize", draw);
+graph();
+</script>
+</body>
+</html>
